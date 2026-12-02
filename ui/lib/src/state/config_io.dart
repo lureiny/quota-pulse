@@ -79,7 +79,7 @@ Settings importConfigYaml(String text) {
 // ----- 单个实例的导出 / 导入 -----
 //
 // 与整份配置的 `settings:` 信封区分:单实例用 `kind: instance` + `instance:` 单对象,
-// 只含一个站点的 name / base_url / api_key / proxy,便于把某个实例单独搬到另一台机器。
+// 只含一个站点的 type / name / base_url / api_key / proxy,便于把某个实例单独搬到另一台机器。
 //
 // ```yaml
 // app: quota-pulse
@@ -88,6 +88,7 @@ Settings importConfigYaml(String text) {
 // exported_at: "2026-06-27T..."
 // instance:
 //   name: 主力
+//   type: sub2api
 //   base_url: https://host
 //   api_key: sk-...        # includeKeys=false 时为空串
 //   proxy: socks5://127.0.0.1:1080   # 可选;includeKeys=false 时剥掉 userinfo
@@ -101,10 +102,10 @@ String stripProxyAuth(String proxy) {
   return u.replace(userInfo: '').toString();
 }
 
-/// 把单个 [Sub2apiInstance] 序列化为 YAML(只含该实例)。
+/// 把单个 [ProviderInstance] 序列化为 YAML(只含该实例)。
 /// 不导出 `id`(机器本地的托盘钉住/列表 key;导入侧铸新 id)。
 /// [includeKeys]=false 时 `api_key` 置空、代理 URL 剥掉 userinfo(不导出明文凭据)。
-String exportInstanceYaml(Sub2apiInstance inst, {required bool includeKeys}) {
+String exportInstanceYaml(ProviderInstance inst, {required bool includeKeys}) {
   final proxy = includeKeys ? inst.proxy : stripProxyAuth(inst.proxy);
   final wrapper = <String, dynamic>{
     'app': 'quota-pulse',
@@ -115,6 +116,7 @@ String exportInstanceYaml(Sub2apiInstance inst, {required bool includeKeys}) {
     // 见 importInstanceYaml。整份配置导出(exportConfigYaml)才保留各实例的 enabled。
     'instance': <String, dynamic>{
       'name': inst.name,
+      'type': inst.type.key,
       'base_url': inst.baseUrl,
       'api_key': includeKeys ? inst.apiKey : '',
       if (proxy.trim().isNotEmpty) 'proxy': proxy,
@@ -123,14 +125,14 @@ String exportInstanceYaml(Sub2apiInstance inst, {required bool includeKeys}) {
   return json2yaml(wrapper);
 }
 
-/// 从 YAML(或 JSON)文本解析出**单个** [Sub2apiInstance](`id` 留空,调用方铸新 id)。
+/// 从 YAML(或 JSON)文本解析出**单个** [ProviderInstance](`id` 留空,调用方铸新 id)。
 /// 容错地从多种结构里取出一个实例:
 ///   1. `instance:` 单对象(本功能导出格式);
 ///   2. `settings.instances` 或顶层 `instances` 列表非空 → 取第一个
 ///      (允许从一份整份导出里抽一个实例);
 ///   3. 顶层本身就是实例形状(含 base_url / api_key / name 键)。
 /// 解析 / 识别失败抛 [FormatException](带中文提示),调用方据此报错,不应用。
-Sub2apiInstance importInstanceYaml(String text) {
+ProviderInstance importInstanceYaml(String text) {
   if (text.trim().isEmpty) {
     throw const FormatException('内容为空');
   }
@@ -175,7 +177,7 @@ Sub2apiInstance importInstanceYaml(String text) {
   // 单实例导入一律启用:忽略来源里可能存在的 enabled。避免导入后静默不轮询,
   // 也让「已导入并生效」提示始终诚实(禁用态由整份配置导入才保留)。
   m['enabled'] = true;
-  final result = Sub2apiInstance.fromJson(m);
+  final result = ProviderInstance.fromJson(m);
   if (result.name.trim().isEmpty &&
       result.baseUrl.trim().isEmpty &&
       result.apiKey.trim().isEmpty) {

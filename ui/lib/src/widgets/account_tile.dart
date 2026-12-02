@@ -144,10 +144,10 @@ class _AccountTileState extends State<AccountTile> {
     );
   }
 
-  // 非 Anthropic OAuth/SetupToken 账户:sub2api 不支持被动读取,面板稳态轮询取不到它的用量,
-  // 只能手动刷新(或设置→高级开启「自动强制回源」)。给个带说明的角标,别让人以为卡住了。
+  // sub2api 的非 Anthropic OAuth/SetupToken 账户和所有 CLIProxyAPI 账户均不支持被动刷新。
+  // 启动后需手动刷新或在设置→高级开启「自动强制回源」才能取得最新用量。
   Widget _manualOnlyHint(ThemeData theme, ColorScheme scheme) => Tooltip(
-        message: '此平台不支持被动(自动)刷新\n'
+        message: '此账户不支持被动(自动)刷新\n'
             '用量需手动点刷新,或在设置→高级开启「自动强制回源」',
         child: Row(
           mainAxisSize: MainAxisSize.min,

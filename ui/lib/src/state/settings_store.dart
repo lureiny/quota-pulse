@@ -3,9 +3,33 @@ import 'dart:convert';
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 一个 sub2api 实例(一个后台 + 一份鉴权)。
-class Sub2apiInstance {
+enum ProviderType { sub2api, cliproxy }
+
+extension ProviderTypeX on ProviderType {
+  String get key => name;
+
+  String get label => switch (this) {
+        ProviderType.sub2api => 'sub2api',
+        ProviderType.cliproxy => 'CLIProxyAPI',
+      };
+
+  String get keyLabel => switch (this) {
+        ProviderType.sub2api => 'Admin API Key (x-api-key)',
+        ProviderType.cliproxy => 'Management Key',
+      };
+
+  bool get hasUsageLog => this == ProviderType.sub2api;
+
+  String get baseUrlHint => switch (this) {
+        ProviderType.sub2api => 'https://your-sub2api-host',
+        ProviderType.cliproxy => 'http://127.0.0.1:8317',
+      };
+}
+
+/// 一个 Provider 实例(一个后台 + 一份鉴权)。
+class ProviderInstance {
   final String id; // 稳定 id(钉住托盘 / 列表 key 用)
+  final ProviderType type;
   final String name;
   final String baseUrl;
   final String apiKey;
@@ -14,8 +38,9 @@ class Sub2apiInstance {
   final String proxy;
   final bool enabled; // 是否参与轮询;false=临时禁用(保留配置、从核心配置/主面板排除)
 
-  const Sub2apiInstance({
+  const ProviderInstance({
     required this.id,
+    this.type = ProviderType.sub2api,
     this.name = '',
     this.baseUrl = '',
     this.apiKey = '',
@@ -27,6 +52,7 @@ class Sub2apiInstance {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'type': type.key,
         'name': name,
         'base_url': baseUrl,
         'api_key': apiKey,
@@ -34,8 +60,12 @@ class Sub2apiInstance {
         'enabled': enabled,
       };
 
-  factory Sub2apiInstance.fromJson(Map<String, dynamic> j) => Sub2apiInstance(
+  factory ProviderInstance.fromJson(Map<String, dynamic> j) => ProviderInstance(
         id: j['id'] as String? ?? '',
+        type: ProviderType.values.firstWhere(
+          (t) => t.key == j['type'],
+          orElse: () => ProviderType.sub2api,
+        ),
         name: j['name'] as String? ?? '',
         baseUrl: j['base_url'] as String? ?? '',
         apiKey: j['api_key'] as String? ?? '',
@@ -362,7 +392,7 @@ class ChartView {
 
 /// 顶层设置:多实例 + 布局 + 托盘内容。
 class Settings {
-  final List<Sub2apiInstance> instances;
+  final List<ProviderInstance> instances;
   final ListLayout layout;
   final TraySettings tray;
   final ThemeChoice themeMode;
@@ -442,7 +472,7 @@ class Settings {
       );
 
   Settings copyWith({
-    List<Sub2apiInstance>? instances,
+    List<ProviderInstance>? instances,
     ListLayout? layout,
     TraySettings? tray,
     ThemeChoice? themeMode,
@@ -499,14 +529,15 @@ class Settings {
 
   /// 已配置实例 → (唯一展示名, 实例)。唯一名规则与核心 facade 去重一致(避免 key 串号),
   /// 也与 poller 盖到 pulse.instance 上的名字一致 —— 主页据此把实例名匹配到 URL。
-  List<MapEntry<String, Sub2apiInstance>> _uniqueInstances() {
+  List<MapEntry<String, ProviderInstance>> _uniqueInstances() {
     final used = <String>{};
-    final out = <MapEntry<String, Sub2apiInstance>>[];
+    final out = <MapEntry<String, ProviderInstance>>[];
     for (var i = 0; i < instances.length; i++) {
       final inst = instances[i];
-      // 未配置或已禁用都不进核心配置/主面板(此处一改,toConfigJson 与 instanceUrls 同步排除)。
+      // 未配置或已禁用都不进核心配置,也不参与主面板的 URL 与图表匹配。
       if (!inst.configured || !inst.enabled) continue;
-      final base = inst.name.trim().isEmpty ? 'sub2api ${i + 1}' : inst.name.trim();
+      final name = inst.name.trim();
+      final base = name.isEmpty ? '${inst.type.key} ${i + 1}' : name;
       var unique = base;
       var k = 2;
       while (used.contains(unique)) {
@@ -525,7 +556,7 @@ class Settings {
     for (final e in _uniqueInstances()) {
       final inst = e.value;
       providers.add({
-        'type': 'sub2api',
+        'type': inst.type.key,
         'name': e.key,
         'base_url': inst.baseUrl.trim(),
         'api_key': inst.apiKey.trim(),
@@ -568,6 +599,12 @@ class Settings {
     return out;
   }
 
+  /// 支持用量图表的实例唯一展示名(与 pulse.instance 一致)。
+  Set<String> chartInstances() => {
+        for (final e in _uniqueInstances())
+          if (e.value.type.hasUsageLog) e.key,
+      };
+
   Map<String, dynamic> toJson() => {
         'instances': instances.map((e) => e.toJson()).toList(),
         'layout': layout.name,
@@ -597,7 +634,7 @@ class Settings {
 
   factory Settings.fromJson(Map<String, dynamic> j) => Settings(
         instances: ((j['instances'] as List?) ?? const [])
-            .map((e) => Sub2apiInstance.fromJson(e as Map<String, dynamic>))
+            .map((e) => ProviderInstance.fromJson(e as Map<String, dynamic>))
             .toList(),
         layout: ListLayout.values.firstWhere(
           (l) => l.name == j['layout'],
@@ -682,7 +719,7 @@ class SettingsStore {
     final oldKey = p.getString(_kOldApiKey) ?? '';
     if (oldUrl.isNotEmpty || oldKey.isNotEmpty) {
       return Settings(instances: [
-        Sub2apiInstance(id: 'i1', name: 'sub2api', baseUrl: oldUrl, apiKey: oldKey),
+        ProviderInstance(id: 'i1', name: 'sub2api', baseUrl: oldUrl, apiKey: oldKey),
       ]);
     }
     return const Settings();

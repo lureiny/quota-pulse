@@ -146,18 +146,33 @@ func (c *Client) GetData(ctx context.Context, path string, useETag bool) (json.R
 	return data, nil
 }
 
+// DoRaw 发起 JSON 请求并返回未解信封的响应体,不使用 ETag 缓存。
+func (c *Client) DoRaw(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := c.newRequest(ctx, method, path, reader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	data, _, _, err := c.doRequest(req, path, false)
+	return data, err
+}
+
 // doOnce 发一次请求并解信封。成功返回 (data, 状态码, nil);
 // 命中 304 返回 (nil, 304, nil) 交由上层决定;其余错误照常返回。
 //
 //	conditional=true  且有上次 etag → 带 If-None-Match;
 //	forceFresh=true                 → 带 Cache-Control: no-cache 强制回源。
 func (c *Client) doOnce(ctx context.Context, path string, conditional, forceFresh bool) (json.RawMessage, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	c.Auth.apply(req)
-	req.Header.Set("Accept", "application/json")
 
 	if conditional {
 		c.mu.Lock()
@@ -172,6 +187,38 @@ func (c *Client) doOnce(ctx context.Context, path string, conditional, forceFres
 		req.Header.Set("Pragma", "no-cache")
 	}
 
+	body, status, etag, err := c.doRequest(req, path, true)
+	if err != nil || status == http.StatusNotModified {
+		return nil, status, err
+	}
+
+	var env Envelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, status, fmt.Errorf("decode envelope: %w", err)
+	}
+	if env.Code != 0 {
+		return nil, status, fmt.Errorf("api error code=%d: %s", env.Code, env.Message)
+	}
+
+	// 缓存 data(+ etag,如有)供后续 304 复用。对所有路径都缓存,
+	// 这样 useETag=false 的用量接口遇到 304 也能拿回上次的值。
+	c.mu.Lock()
+	c.cache[path] = cacheEntry{etag: etag, data: env.Data}
+	c.mu.Unlock()
+	return env.Data, status, nil
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+	c.Auth.apply(req)
+	req.Header.Set("Accept", "application/json")
+	return req, nil
+}
+
+func (c *Client) doRequest(req *http.Request, path string, allowNotModified bool) (body []byte, status int, etag string, err error) {
 	// 调试采样开启时接管内容编码:自己声明 gzip 使 net/http 不再透明解压,
 	// 从而量到「真实压缩后网络字节」(wire),再自行解压得到「数据量」(payload)。
 	// 关闭时逐字走原路径(Go 自动 gzip + 自动解压),仅一次原子读的开销。
@@ -182,27 +229,27 @@ func (c *Client) doOnce(ctx context.Context, path string, conditional, forceFres
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotModified {
+	if allowNotModified && resp.StatusCode == http.StatusNotModified {
 		if dbg {
 			netstat.Record(c.Label, path, 0, 0, resp.StatusCode) // 304:响应体≈0 字节
 		}
-		return nil, resp.StatusCode, nil
+		return nil, resp.StatusCode, "", nil
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, resp.StatusCode, "", err
 	}
 	if dbg {
 		wire := len(body) // 接管编码后 body 即网络原始字节(可能是 gzip 流)
 		if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
 			if gr, gzErr := gzip.NewReader(bytes.NewReader(body)); gzErr == nil {
 				if dec, dErr := io.ReadAll(io.LimitReader(gr, 32<<20)); dErr == nil {
-					body = dec // 解压后交给下方信封解析
+					body = dec
 				}
 				_ = gr.Close()
 			}
@@ -210,23 +257,12 @@ func (c *Client) doOnce(ctx context.Context, path string, conditional, forceFres
 		netstat.Record(c.Label, path, wire, len(body), resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.StatusCode, fmt.Errorf("GET %s -> %d: %s", path, resp.StatusCode, snippet(body))
+		return nil, resp.StatusCode, "", fmt.Errorf("%s %s -> %d: %s", req.Method, path, resp.StatusCode, snippet(body))
 	}
-
-	var env Envelope
-	if err := json.Unmarshal(body, &env); err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("decode envelope: %w", err)
+	if allowNotModified {
+		etag = resp.Header.Get("ETag")
 	}
-	if env.Code != 0 {
-		return nil, resp.StatusCode, fmt.Errorf("api error code=%d: %s", env.Code, env.Message)
-	}
-
-	// 缓存 data(+ etag,如有)供后续 304 复用。对所有路径都缓存,
-	// 这样 useETag=false 的用量接口遇到 304 也能拿回上次的值。
-	c.mu.Lock()
-	c.cache[path] = cacheEntry{etag: resp.Header.Get("ETag"), data: env.Data}
-	c.mu.Unlock()
-	return env.Data, resp.StatusCode, nil
+	return body, resp.StatusCode, etag, nil
 }
 
 func snippet(b []byte) string {

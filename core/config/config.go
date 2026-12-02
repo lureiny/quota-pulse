@@ -81,7 +81,7 @@ func (c ChartConfig) withDefaults() ChartConfig {
 
 // ProviderConfig 描述一个 provider 实例(一个后台 + 一份鉴权 + 轮询策略)。
 type ProviderConfig struct {
-	Type     string          `json:"type"`     // sub2api / oneapi / newapi
+	Type     string          `json:"type"`     // sub2api / cliproxy / oneapi / newapi
 	Name     string          `json:"name"`     // 展示名
 	BaseURL  string          `json:"base_url"` //
 	APIKey   string          `json:"api_key"`  // 支持 ${ENV} 展开
