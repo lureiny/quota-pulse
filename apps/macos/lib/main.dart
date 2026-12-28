@@ -640,6 +640,7 @@ class _ShellState extends State<Shell> with WindowListener, WidgetsBindingObserv
               ? ResetMode.countdown
               : ResetMode.absolute),
       instanceUrls: _settings.instanceUrls(),
+      chartInstances: _settings.chartInstances(),
       chartEnabled: _settings.chartEnabled,
       chartRange: _settings.chartRange,
       chartType: _settings.chartType,

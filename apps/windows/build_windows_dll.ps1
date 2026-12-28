@@ -1,4 +1,4 @@
-# 把 Go 核心编成 libqp.dll(cgo,需 Go + mingw-w64 gcc)。
+﻿# 把 Go 核心编成 libqp.dll(cgo,需 Go + mingw-w64 gcc)。
 # 注:Go 的 c-shared 在 Windows 上必须用 gcc(mingw),不能用 MSVC;
 #     但生成的 DLL 是标准 C ABI,Flutter(MSVC 构建)能正常 LoadLibrary 调用。
 $ErrorActionPreference = "Stop"

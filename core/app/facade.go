@@ -21,6 +21,7 @@ import (
 
 	// 副作用导入:触发各 provider 在 init() 中自注册。
 	// 未来新增平台只需在此加一行 _ import。
+	_ "github.com/lureiny/quota-pulse/core/providers/cliproxy"
 	_ "github.com/lureiny/quota-pulse/core/providers/sub2api"
 )
 

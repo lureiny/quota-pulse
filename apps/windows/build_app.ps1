@@ -1,4 +1,4 @@
-# 一键:源码 → quota_pulse.exe(同目录带 libqp.dll)→ 便携 zip。
+﻿# 一键:源码 → quota_pulse.exe(同目录带 libqp.dll)→ 便携 zip。
 # 需要:Windows + Flutter(含 Visual Studio C++ 工作负载)+ Go + mingw-w64。
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path

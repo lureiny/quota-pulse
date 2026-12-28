@@ -23,6 +23,7 @@ class PopoverPage extends StatefulWidget {
     this.resetMode = ResetMode.countdown,
     this.onToggleResetMode,
     this.instanceUrls = const {},
+    this.chartInstances = const {},
     this.chartEnabled = false,
     this.chartRange = ChartRange.h24,
     this.chartType = ChartType.bar,
@@ -41,7 +42,8 @@ class PopoverPage extends StatefulWidget {
   final ResetMode resetMode; // 重置显示:倒计时 / 绝对(随设置,透传到 MeterBar)
   final VoidCallback? onToggleResetMode; // 单击重置时间:翻转全局 resetMode(透传到 MeterBar)
   final Map<String, String> instanceUrls; // 实例名 → 后台 URL(把实例名做成超链接)
-  final bool chartEnabled; // 是否在每个站点分组下显示小时用量图
+  final Set<String> chartInstances; // 支持用量图表的实例名
+  final bool chartEnabled; // 是否显示支持图表的实例的用量图
   final ChartRange chartRange; // 图表时间跨度(主面板视图控件,即时切换)
   final ChartType chartType; // 图表样式:柱状 / 曲线(主面板视图控件,即时切换)
   final ChartGroupBy chartGroupBy; // 分组维度(主面板视图控件,即时切换)
@@ -75,7 +77,7 @@ class _PopoverPageState extends State<PopoverPage> {
         heatmapValue: widget.chartHeatmapValue,
       );
 
-  /// 小时图(柱/线,按 chartType)。每个实例总显示(chartEnabled 时)。
+  /// 小时图(柱/线,按 chartType)。
   Widget _hourlyChartFor(String instance) => HourlyChart(
         key: ValueKey('chart-$instance'),
         instance: instance,
@@ -106,13 +108,13 @@ class _PopoverPageState extends State<PopoverPage> {
         fetchCoverage: widget.controller.coverageData,
       );
 
-  /// 某实例的图表区块:小时图 + 热力图(两块都显示,各带各的控件)。
-  List<Widget> _chartsFor(String instance) => [
-        if (widget.chartEnabled) ...[
-          _hourlyChartFor(instance),
-          _heatmapChartFor(instance),
-        ],
-      ];
+  /// 支持图表的实例显示小时图和热力图,各带各的控件。
+  List<Widget> _chartsFor(String instance) {
+    if (!widget.chartEnabled || !widget.chartInstances.contains(instance)) {
+      return const [];
+    }
+    return [_hourlyChartFor(instance), _heatmapChartFor(instance)];
+  }
 
   // 系统默认浏览器打开实例后台(macOS=NSWorkspace / Windows=ShellExecute,共用 url_launcher)。
   // 收 String?:调用点的 url 经 hasUrl 守卫但 Dart 不据此提升为非空,这里统一判空。
@@ -132,8 +134,8 @@ class _PopoverPageState extends State<PopoverPage> {
       builder: (context, _) {
         final groups = _groupByInstance(widget.controller.pulses);
         // 图表视图控件:全局一处,放在底栏上方一条独立细条(控制所有实例)。
-        final showChartBar =
-            widget.chartEnabled && widget.controller.pulses.isNotEmpty;
+        final showChartBar = widget.chartEnabled &&
+            groups.keys.any(widget.chartInstances.contains);
         return Column(
           children: [
             // 内容按固有高度渲染:Flexible(loose)+滚动 → 内容 ≤ 可用高就不滚(窗口长到刚好),

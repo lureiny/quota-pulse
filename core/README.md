@@ -11,11 +11,18 @@
 | `config` | 运行配置(JSON,支持 `${ENV}` 与 `"60s"` 时长) |
 | `provider` | `Provider` 接口、`AuthScheme` + HTTP 客户端(ETag/304)、工厂注册表 |
 | `providers/sub2api` | sub2api 实现:client + DTO + mapper(`UsageInfo` → `[]Meter`) |
+| `providers/cliproxy` | CLIProxyAPI 实现:Claude / Codex OAuth 账户及滚动用量窗口 |
 | `poller` | 轮询引擎 + 快照存储 + 调度器(省电:弹层/电池/休眠自适应) |
 | `app` | 门面 `App`:桥接层与宿主只跟它打交道 |
 | `bridge` | gomobile 友好 API(`Engine` + `Delegate`,JSON over 边界) |
 | `cmd/libqp` | C-ABI 导出(`-buildmode=c-shared`/`c-archive`,需 `-tags qpcgo`) |
 | `cmd/qpctl` | 本地联调用的最小 CLI |
+
+## CLIProxyAPI
+
+将实例的 `type` 设为 `cliproxy`，`base_url` 填服务器根地址（如 `http://localhost:8317`），`api_key` 填管理密钥（示例配置读取 `CLIPROXY_MANAGEMENT_KEY`）。远程连接需在 CLIProxyAPI 启用远程管理。
+
+用量通过 `/v0/management/api-call` 回源读取 Claude / Codex 的配额。已有结果时，被动轮询只读本地缓存。此 provider 不提供用量日志，因此没有小时图和热力图。
 
 ## 构建与测试
 
@@ -25,7 +32,7 @@ go build ./...
 go vet ./...
 go test ./...
 
-# 本地联调(填好 config.example.json + 导出 SUB2API_ADMIN_API_KEY)
+# 本地联调(填写示例中的服务器地址并导出对应的管理密钥)
 go run ./cmd/qpctl -config config.example.json -once
 
 # 桌面共享库(Dart FFI 用;需 cgo)

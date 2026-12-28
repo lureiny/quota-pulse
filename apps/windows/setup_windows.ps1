@@ -1,4 +1,4 @@
-# 一次性:生成 Windows runner、套原生补丁、拉依赖。Windows 不沙箱。
+﻿# 一次性:生成 Windows runner、套原生补丁、拉依赖。Windows 不沙箱。
 # 之后用 .\build_app.ps1 出包,或 flutter run -d windows 调试。
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -44,6 +44,18 @@ if ($c -notmatch 'win_ticker\.cpp') {
   Write-Host "    CMakeLists.txt 已注入"
 } else {
   Write-Host "    CMakeLists.txt 已含补丁,跳过"
+}
+
+# runner/CMakeLists.txt:MSVC 按 UTF-8 读源码。win_ticker.{h,cpp} 含中文注释且无 BOM,
+# 中文系统(代码页 936)下会报 C4819,而 Flutter runner 把警告视为错误(C2220)→ 构建失败。
+$c = Get-Content $cm -Raw
+if ($c -notmatch '/utf-8') {
+  if ($c -notmatch 'apply_standard_settings\(\$\{BINARY_NAME\}\)') { throw "runner/CMakeLists.txt 缺少 apply_standard_settings 锚点,模板可能已变" }
+  $c = $c -replace '(apply_standard_settings\(\$\{BINARY_NAME\}\))', ('$1' + "`r`n" + 'target_compile_options(${BINARY_NAME} PRIVATE "/utf-8")')
+  Set-Content $cm $c -NoNewline -Encoding UTF8
+  Write-Host "    CMakeLists.txt 已加 /utf-8"
+} else {
+  Write-Host "    CMakeLists.txt 已含 /utf-8,跳过"
 }
 
 Write-Host "==> flutter pub get"

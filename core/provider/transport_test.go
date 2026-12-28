@@ -137,3 +137,37 @@ func TestGetData_ViaHTTPProxy(t *testing.T) {
 		t.Fatalf("代理应被命中 1 次,得到 %d", proxied)
 	}
 }
+
+func TestDoRawBypassesETag(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("Cache-Control") != "" {
+			t.Errorf("unexpected cache headers: %v", r.Header)
+		}
+		w.Header().Set("ETag", `"v1"`)
+		switch calls.Add(1) {
+		case 1:
+			_, _ = w.Write([]byte(`{"code":0,"data":{"cached":true}}`))
+		case 2:
+			_, _ = w.Write([]byte(`{"raw":true}`))
+		default:
+			w.WriteHeader(http.StatusNotModified)
+		}
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL, AuthScheme{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := c.GetData(ctx, "/payload", true); err != nil {
+		t.Fatal(err)
+	}
+	body, err := c.DoRaw(ctx, http.MethodGet, "/payload", nil)
+	if err != nil || string(body) != `{"raw":true}` {
+		t.Fatalf("raw response = %s, err = %v", body, err)
+	}
+	if _, err := c.DoRaw(ctx, http.MethodGet, "/payload", nil); err == nil || err.Error() != "GET /payload -> 304: " || calls.Load() != 3 {
+		t.Fatalf("raw 304 err = %v, requests = %d", err, calls.Load())
+	}
+}

@@ -8,6 +8,13 @@
       "proxy": "socks5://127.0.0.1:1080",
       "accounts": { "filter": { "status": "active" } },
       "poll": { "passive_interval": "60s", "active_interval": "10m" }
+    },
+    {
+      "type": "cliproxy",
+      "name": "我的 CLIProxyAPI",
+      "base_url": "http://localhost:8317",
+      "api_key": "${CLIPROXY_MANAGEMENT_KEY}",
+      "poll": { "passive_interval": "60s", "active_interval": "10m" }
     }
   ]
 }

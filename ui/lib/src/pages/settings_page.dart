@@ -13,13 +13,13 @@ import '../version.dart';
 const List<int> _kPassivePresets = [30, 60, 120, 300];
 const List<int> _kActivePresets = [300, 600, 1800, 3600];
 
-/// SettingsPage:管理多个 sub2api 实例 + 列表布局 + 托盘内容。
+/// SettingsPage:管理多个实例 + 列表布局 + 托盘内容。
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.initial,
     required this.accounts, // 当前快照,供「钉住账户」下拉
-    required this.onSave, // 仅 sub2api 实例:保存并重连核心
+    required this.onSave, // 实例配置:保存并重连核心
     this.onCancel,
     this.onThemeChanged, // 以下都是改动即时生效(不必保存)
     this.onLayoutChanged,
@@ -98,11 +98,13 @@ class _Draft {
   final TextEditingController url;
   final TextEditingController key;
   final TextEditingController proxy; // 出站代理(可选;空=直连)
+  ProviderType type;
   bool obscure;
   bool enabled; // 是否启用;false=临时禁用(立即生效,见 _toggleEnabled)
 
   _Draft(this.id,
-      {String name = '',
+      {this.type = ProviderType.sub2api,
+      String name = '',
       String url = '',
       String key = '',
       String proxy = '',
@@ -120,8 +122,9 @@ class _Draft {
     proxy.dispose();
   }
 
-  Sub2apiInstance toInstance() => Sub2apiInstance(
+  ProviderInstance toInstance() => ProviderInstance(
         id: id,
+        type: type,
         name: name.text.trim(),
         baseUrl: url.text.trim(),
         apiKey: key.text.trim(),
@@ -166,6 +169,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _drafts = widget.initial.instances
         .map((i) => _Draft(i.id,
+            type: i.type,
             name: i.name,
             url: i.baseUrl,
             key: i.apiKey,
@@ -265,9 +269,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  _Draft _newDraft() {
+  _Draft _newDraft([ProviderType type = ProviderType.sub2api]) {
     _idSeq++;
-    return _Draft('i${DateTime.now().microsecondsSinceEpoch}_$_idSeq');
+    return _Draft('i${DateTime.now().microsecondsSinceEpoch}_$_idSeq', type: type);
   }
 
   @override
@@ -278,7 +282,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  void _addInstance() => setState(() => _drafts.add(_newDraft()));
+  void _addInstance(ProviderType type) => setState(() => _drafts.add(_newDraft(type)));
 
   void _removeInstance(int i) => setState(() {
         _drafts[i].dispose();
@@ -670,7 +674,7 @@ class _SettingsPageState extends State<SettingsPage> {
               child: const Text('取消')),
           FilledButton(
             onPressed: () {
-              Sub2apiInstance parsed;
+              ProviderInstance parsed;
               try {
                 parsed = importInstanceYaml(controller.text);
               } catch (e) {
@@ -686,20 +690,24 @@ class _SettingsPageState extends State<SettingsPage> {
                   parsed.name.trim().isEmpty ? '' : '「${parsed.name.trim()}」';
               Navigator.of(ctx).pop();
               // 无密钥导入(导出时未含密钥):无法连接,立即生效没有意义。加为草稿留在
-              // 设置页,让用户就地补填 Admin Key 再「保存并连接」,提示也诚实。
+              // 设置页,让用户就地补填对应密钥再「保存并连接」,提示也诚实。
               if (parsed.apiKey.trim().isEmpty) {
                 setState(() => _drafts.add(_Draft(newId,
+                    type: parsed.type,
                     name: parsed.name,
                     url: parsed.baseUrl,
                     key: parsed.apiKey,
                     proxy: parsed.proxy)));
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                    content: Text('已导入实例$label(未含密钥,请填写 Admin Key 后「保存并连接」)')));
+                  content: Text('已导入实例$label(未含密钥,请填写 '
+                      '${parsed.type.keyLabel} 后「保存并连接」)'),
+                ));
                 return;
               }
               // 有密钥:立即合并生效(保留当前含未保存的表单状态)。
-              final withId = Sub2apiInstance(
+              final withId = ProviderInstance(
                 id: newId,
+                type: parsed.type,
                 name: parsed.name,
                 baseUrl: parsed.baseUrl,
                 apiKey: parsed.apiKey,
@@ -787,12 +795,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ===== 分标签内容:设置内容/逻辑与重组前完全一致,仅按类别归入不同标签 =====
 
-  // 「实例」标签:sub2api 实例卡 + 添加/导入 + 保存并连接。
+  // 「实例」标签:实例卡 + 添加/导入 + 保存并连接。
   Widget _instancesTab(ThemeData theme) {
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
       children: [
-        Text('sub2api 实例', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+        Text('实例', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
         for (var i = 0; i < _drafts.length; i++) _instanceCard(i),
         Row(
@@ -801,11 +809,12 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  TextButton.icon(
-                    onPressed: _addInstance,
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('添加 sub2api'),
-                  ),
+                  for (final type in ProviderType.values)
+                    TextButton.icon(
+                      onPressed: () => _addInstance(type),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: Text('添加 ${type.label}'),
+                    ),
                   TextButton.icon(
                     onPressed: _showInstanceImportDialog,
                     icon: const Icon(Icons.file_upload_outlined, size: 16),
@@ -1254,10 +1263,10 @@ class _SettingsPageState extends State<SettingsPage> {
         Text('后台拉取',
             style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
-        // 被动刷新:读 sub2api 缓存,始终开,仅周期可配。
+        // 被动刷新只读缓存,始终开,仅周期可配。
         Row(
           children: [
-            const Expanded(child: Text('刷新间隔', style: TextStyle(fontSize: 13))),
+            const Expanded(child: Text('被动刷新间隔', style: TextStyle(fontSize: 13))),
             _boxed(
               DropdownButton<int>(
                 value: _pollPassiveSecs,
@@ -1280,7 +1289,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         Padding(
           padding: const EdgeInsets.only(top: 2),
-          child: Text('读取 sub2api 缓存的节奏(面板打开自动提速、电池供电降速)',
+          child: Text('读取已有用量缓存的间隔(面板打开时缩短、电池供电时延长)',
               style: theme.textTheme.bodySmall),
         ),
         const SizedBox(height: 4),
@@ -1289,7 +1298,7 @@ class _SettingsPageState extends State<SettingsPage> {
           contentPadding: EdgeInsets.zero,
           dense: true,
           title: const Text('自动强制回源', style: TextStyle(fontSize: 13)),
-          subtitle: Text('周期性强制 sub2api 回源刷新上游;有明显自动化特征,默认关闭。'
+          subtitle: Text('定时向上游请求最新用量,有明显自动化特征,默认关闭。'
               '启动加载与手动刷新仍会回源一次(加载全部账户),不受此开关影响',
               style: theme.textTheme.bodySmall),
           value: _pollActiveEnabled,
@@ -1324,8 +1333,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
 
         const SizedBox(height: 8),
-        // 被动刷新的平台限制:sub2api 只对 Anthropic OAuth/SetupToken 支持 source=passive,
-        // 其它平台 passive 直接报错 → 稳态轮询取不到,只能手动刷新或开启上面的自动强制回源。
+        // sub2api 仅部分账户支持被动刷新,CLIProxyAPI 被动刷新只返回本地缓存。
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
@@ -1341,9 +1349,8 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  '被动刷新仅对 Anthropic 的 OAuth / SetupToken 账户有效。'
-                  'OpenAI、Gemini 等非 Anthropic 账户不会自动更新,'
-                  '需手动点刷新,或打开上面的「自动强制回源」。',
+                  'sub2api 被动刷新仅对 Anthropic OAuth / SetupToken 账户有效。'
+                  'CLIProxyAPI 与其他 sub2api 账户在启动后需手动刷新或开启「自动强制回源」。',
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -1493,23 +1500,33 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
             ],
           ),
-          // 禁用态:URL/密钥变灰(仍可编辑,便于禁用期间改好密钥再启用)。
+          // 禁用态:连接设置变灰(仍可编辑,便于禁用期间改好再启用)。
           Opacity(
             opacity: d.enabled ? 1.0 : 0.45,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 8),
+                SegmentedButton<ProviderType>(
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final type in ProviderType.values)
+                      ButtonSegment(value: type, label: Text(type.label)),
+                  ],
+                  selected: {d.type},
+                  onSelectionChanged: (s) => setState(() => d.type = s.first),
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: d.url,
-                  decoration: _dec('Base URL,如 https://host'),
+                  decoration: _dec('Base URL,如 ${d.type.baseUrlHint}'),
                   style: const TextStyle(fontSize: 13),
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: d.key,
                   obscureText: d.obscure,
-                  decoration: _dec('Admin API Key (x-api-key)').copyWith(
+                  decoration: _dec(d.type.keyLabel).copyWith(
                     suffixIcon: IconButton(
                       icon: Icon(
                           d.obscure ? Icons.visibility_off : Icons.visibility,
@@ -1526,6 +1543,15 @@ class _SettingsPageState extends State<SettingsPage> {
                       '代理(可选),如 socks5://127.0.0.1:1080 或 http://user:pass@host:8080'),
                   style: const TextStyle(fontSize: 13),
                 ),
+                if (d.type == ProviderType.cliproxy) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '填写 CLIProxyAPI 服务地址(如 http://127.0.0.1:8317)与管理密钥'
+                    '(remote-management secret-key)。仅展示 Claude / Codex OAuth 账户的 '
+                    '5h/7d 等窗口,无小时图表。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               ],
             ),
           ),
