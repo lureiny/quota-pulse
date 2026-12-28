@@ -13,7 +13,7 @@ permissions:
 jobs:
   # ---------------- macOS:出 .dmg ----------------
   build-macos:
-    runs-on: macos-14            # Apple Silicon runner
+    runs-on: macos-15            # Apple Silicon runner
     steps:
       - uses: actions/checkout@v4
         with:

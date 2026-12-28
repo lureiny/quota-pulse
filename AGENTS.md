@@ -159,7 +159,7 @@ Widget → PulseController → PulseSource(抽象) → FfiPulseSource → Native
 ## CI 与发布流程
 
 唯一工作流:`.github/workflows/release-desktop.yml`。
-- 两个手写构建 job(`build-macos` 跑在 `macos-14`,`build-windows` 跑在 `windows-latest`,均 `setup-go` 1.25)+ 一个 gated `release` job。
+- 两个手写构建 job(`build-macos` 跑在 `macos-15`,`build-windows` 跑在 `windows-latest`,均 `setup-go` 1.25)+ 一个 gated `release` job。
 - **`workflow_dispatch` = 只验证**(构建两端构件,不建 Release);**推 `v*` tag = 发布**(release job 由 `refs/tags/` 门控)。
 - 流程即「先 dispatch 验证,再打 tag 发布」:`gh workflow run release-desktop.yml`,然后 `git tag v0.x.0 && git push origin v0.x.0`。
 - 产物:macOS `quota_pulse.dmg`(ad-hoc 签名,首次右键→打开);Windows `quota_pulse-windows.zip`(便携,首次 SmartScreen 选「仍要运行」)。
