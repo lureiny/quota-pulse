@@ -3,12 +3,14 @@
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <flutter_windows.h>
 
 #include <d2d1.h>
 #include <dwrite.h>
 #include <windowsx.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cwchar>
@@ -203,27 +205,65 @@ class Ticker {
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
 
-  // 点击浮窗唤起主面板时:把主面板(owner_=主窗口 HWND)移到浮窗附近。
-  // 全程物理像素 + 真实 HWND,规避 Dart/window_manager 的坐标系换算。
-  void PositionOwnerNearTicker() {
-    if (!hwnd_ || !owner_) return;
-    RECT tr, pr;
-    if (!::GetWindowRect(hwnd_, &tr)) return;   // 浮窗矩形
-    if (!::GetWindowRect(owner_, &pr)) return;  // 主面板矩形(取当前尺寸)
-    int pw = pr.right - pr.left, ph = pr.bottom - pr.top;
-    int gap = (int)std::ceil(8 * dpi_ / 96.0);
-    int x = (tr.left + tr.right) / 2 - pw / 2;  // 水平居中对齐浮窗
-    int y = tr.top - ph - gap;                  // 默认放浮窗上方
-    HMONITOR mon = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+  // 面板的大小和位置一起提交,避免中途越出工作区或用过期的高度再次移动窗口。
+  bool PlacePopover(const flutter::EncodableMap& args) {
+    const bool center = GetBool(args, "center", false);
+    RECT ticker{};
+    const bool nearTicker = !center && GetBool(args, "fromTicker", false) &&
+                            hwnd_ && ::IsWindowVisible(hwnd_) &&
+                            ::GetWindowRect(hwnd_, &ticker);
+    const POINT tray{GetInt(args, "trayX", 0), GetInt(args, "trayY", 0)};
+    HMONITOR monitor = nullptr;
+    if (center) {
+      monitor = ::MonitorFromWindow(owner_, MONITOR_DEFAULTTONEAREST);
+    } else if (nearTicker) {
+      monitor = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    } else if (Find(args, "trayX") && Find(args, "trayY")) {
+      monitor = ::MonitorFromPoint(tray, MONITOR_DEFAULTTONULL);
+    }
+    const bool fallback = !monitor;
+    if (fallback) monitor = ::MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi = {sizeof(mi)};
-    ::GetMonitorInfoW(mon, &mi);
-    if (y < mi.rcWork.top) y = tr.bottom + gap;  // 上方放不下 → 放下方
-    if (x + pw > mi.rcWork.right) x = mi.rcWork.right - pw;
-    if (x < mi.rcWork.left) x = mi.rcWork.left;
-    if (y + ph > mi.rcWork.bottom) y = mi.rcWork.bottom - ph;
-    if (y < mi.rcWork.top) y = mi.rcWork.top;
-    ::SetWindowPos(owner_, nullptr, x, y, 0, 0,
-                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!::GetMonitorInfoW(monitor, &mi)) return false;
+    const RECT& work = mi.rcWork;
+    const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+    const auto px = [scale](double dip) { return std::lround(dip * scale); };
+    const LONG workW = work.right - work.left;
+    const LONG workH = work.bottom - work.top;
+    const LONG maxH = center ? workH : std::min(workH, std::max(px(300), workH - px(60)));
+    const LONG w = std::min(workW, px(GetDouble(args, "width", 460)));
+    const LONG h = px(std::min(GetDouble(args, "height", 600), maxH / scale));
+    const LONG margin = nearTicker || center ? 0 : px(6);
+    LONG x = work.right - w - margin;
+    LONG y = work.bottom - h - margin;
+    if (center) {
+      x = work.left + (workW - w) / 2;
+      y = work.top + (workH - h) / 2;
+    } else if (nearTicker) {
+      x = (ticker.left + ticker.right - w) / 2;
+      // 按空间更大的一侧展开,避免内容高度反复越过临界值时在浮窗上下跳动。
+      y = ticker.top - work.top >= work.bottom - ticker.bottom
+              ? ticker.top - h - px(8)
+              : ticker.bottom + px(8);
+    } else if (!fallback) {
+      x = tray.x - w / 2;
+      y = tray.y - h - margin;
+    }
+    const LONG padX = std::min(margin, (workW - w) / 2);
+    const LONG padY = std::min(margin, (workH - h) / 2);
+    x = std::clamp(x, work.left + padX, work.right - w - padX);
+    y = std::clamp(y, work.top + padY, work.bottom - h - padY);
+
+    RECT old{};
+    const bool unchanged = ::GetWindowRect(owner_, &old) && old.left == x &&
+                           old.top == y && old.right == x + w && old.bottom == y + h;
+    if (!unchanged && !::SetWindowPos(owner_, nullptr, x, y, w, h,
+                                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS)) {
+      return false;
+    }
+    // 设置页可能沿用原尺寸。即使没有 WM_SIZE 也要求 Flutter 子窗口重画。
+    ::RedrawWindow(owner_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    return true;
   }
 
   void Destroy() {
@@ -996,9 +1036,12 @@ void Attach(flutter::BinaryMessenger* messenger, HWND owner) {
           if (auto b = std::get_if<bool>(call.arguments()))
             g_ticker->SetPopoverOpen(*b);
           result->Success();
-        } else if (method == "positionNearTicker") {
-          g_ticker->PositionOwnerNearTicker();
-          result->Success();
+        } else if (method == "placePopover") {
+          auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          if (args && g_ticker->PlacePopover(*args))
+            result->Success();
+          else
+            result->Error("placePopover", "Failed to position the popover");
         } else if (method == "resetPosition") {
           g_ticker->ResetPosition();
           result->Success();

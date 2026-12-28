@@ -83,9 +83,21 @@ class WinTicker {
   static Future<void> setPopoverOpen(bool open) =>
       _ch.invokeMethod('setPopoverOpen', open);
 
-  /// 点击浮窗唤起主面板时调:把主面板移到浮窗附近(以浮窗为锚点)。
-  static Future<void> positionNearTicker() =>
-      _ch.invokeMethod('positionNearTicker');
+  /// 一次调整主窗口位置和大小。尺寸用逻辑像素,托盘锚点为屏幕物理像素。
+  static Future<void> placePopover({
+    required Size size,
+    required bool center,
+    required bool fromTicker,
+    required Offset? tray,
+  }) =>
+      _ch.invokeMethod('placePopover', {
+        'width': size.width,
+        'height': size.height,
+        'center': center,
+        'fromTicker': fromTicker,
+        if (tray != null) 'trayX': tray.dx.round(),
+        if (tray != null) 'trayY': tray.dy.round(),
+      });
 
   /// 把浮窗移回默认位置(设置页「重置位置」用)。
   static Future<void> resetPosition() => _ch.invokeMethod('resetPosition');

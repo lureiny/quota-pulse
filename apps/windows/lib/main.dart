@@ -146,7 +146,6 @@ class _ShellState extends State<Shell>
   bool _popoverVisible = false;
   String? _error;
   bool _autostartEnabled = false; // 开机自启动:真值以 OS 为准,启动时查询
-  bool _debugOpen = false; // 调试面板打开时:窗口放大 + 失焦不自动收起
 
   PulseSource get _source => widget.source;
 
@@ -161,65 +160,56 @@ class _ShellState extends State<Shell>
 
   double? _screenWidth; // 主屏逻辑宽(异步查询回填);供设置页宽度滑块上限=整屏宽
 
-  // ---- 弹层高度随内容自适应(底锚向上生长,超工作区高才封顶滚动) ----
-  double? _cachedVisibleH;
-  double _lastPanelH = 0; // 上次 setSize 的高(防抖)
-  int _heightSeq = 0; // 内容高度上报序号(丢弃乱序完成的过期上报)
-  double _lastContentH = 0; // 最近一次上报的内容固有高(兜底重应用用)
+  // 一次打开只选一次锚点。托盘折叠后图标坐标可能失效,保留打开时的物理坐标。
+  ({bool fromTicker, Offset? tray})? _anchor;
+  int _showSeq = 0;
+  double _panelHeight = 600; // 逻辑高度,由原生按锚点所在屏的工作区封顶
+  bool _layoutPending = false;
+  Future<void>? _layoutInFlight;
 
-  Future<double>? _capInFlight; // 并发去重:多次上报撞在一起时只发一个平台请求
-
-  Future<double> _capHeight() {
-    if (_cachedVisibleH != null) {
-      final vh = _cachedVisibleH!;
-      return Future<double>.value((vh - 60).clamp(300.0, vh));
-    }
-    return _capInFlight ??= () async {
-      try {
-        final d = await screenRetriever.getPrimaryDisplay();
-        _cachedVisibleH = d.visibleSize?.height ?? d.size.height;
-      } catch (_) {
-        // 取不到就这次先用兜底值,不写缓存 → 下次还会再试
-      } finally {
-        _capInFlight = null;
-      }
-      final vh = _cachedVisibleH ?? 900.0;
-      return (vh - 60).clamp(300.0, vh);
-    }();
-  }
-
-  /// PopoverPage 上报内容固有高 → 窗口高 = clamp(h, 260, cap),仅列表视图生效、防抖。
-  /// 切到设置页,并顺带重新定位一次窗口。
-  ///
-  /// 设置页不参与 [_onContentHeight](它不上报内容固有高),几何完全继承列表页留下的那份 ——
-  /// 万一那份是错的,设置页自己没有任何纠正机会,只能等用户退回列表才恢复。
-  /// 这里补一次定位,让它能自愈。
-  Future<void> _gotoSettings() async {
+  void _gotoSettings() {
     setState(() => _view = _View.settings);
-    await _positionNearTray();
+    _layoutPopover();
   }
 
-  Future<void> _onContentHeight(double h) async {
-    _lastContentH = h; // 记住最近一次上报,供显示面板时兜底重应用
-    if (_view != _View.list) return;
-    // 序号守卫:本方法是 async 的(要先拿工作区高),而内容高度会在短时间内上报**多次** ——
-    // 图表从「加载中…」占位换成真图表、每个实例各换一轮。多个并发调用的 await 完成顺序
-    // 不保证与上报顺序一致,一旦「占位那一次」最后落地,窗口就被钉死在矮尺寸上;
-    // 而 MeasureSize 只在尺寸**变化**时才回调,此后内容高度稳定,再没有人来纠正它 ——
-    // 表现就是「窗口一直矮、等多久都不长高,必须滚动才能看全」。
-    final seq = ++_heightSeq;
-    final cap = await _capHeight();
-    if (seq != _heightSeq) return; // 已被更新的上报取代,这次作废
-    final target = (h + 2).clamp(260.0, cap); // +2 余量防亚像素溢出误出滚动条
-    if ((target - _lastPanelH).abs() < 2) return;
-    _lastPanelH = target;
-    await windowManager.setSize(Size(kPanelWidth, target));
-    // **resize 之后必须无条件重新定位**,哪怕这一发已经被更新的上报取代。
-    // 窗口是「底部贴托盘、向上生长」的,尺寸变了不重新定位,几何就错位
-    // (表现:顶部那一行渲染不出来,但控件其实还在、点得到)。
-    // 曾经想当然地交给抢占者去定位,但抢占者的目标高度若落在下面那个 <2 的防抖区间,
-    // 它会在定位之前就 return —— 那次 setSize 就永远没有配套定位了。
-    await _positionNearTray();
+  void _onContentHeight(double h) {
+    if (!mounted || _view != _View.list) return;
+    final target = (h + 2).clamp(260.0, double.infinity); // 预留描边
+    if ((target - _panelHeight).abs() < 2) return;
+    _panelHeight = target;
+    if (_anchor != null) _layoutPopover(); // 隐藏期间只记高度,下次打开时应用
+  }
+
+  // 合并同帧的正文/底栏测量。Windows 处理 WM_SIZE 时可能重入 Flutter,
+  // 在途请求返回前只更新目标,下一轮读取最新视图、尺寸和锚点。
+  Future<void> _layoutPopover() {
+    _layoutPending = true;
+    return _layoutInFlight ??= Future.microtask(_flushLayout);
+  }
+
+  Future<void> _flushLayout() async {
+    try {
+      while (mounted && _layoutPending) {
+        _layoutPending = false;
+        final anchor = _anchor;
+        if (anchor == null) return;
+        final debug = _view == _View.debug;
+        try {
+          await WinTicker.placePopover(
+            size:
+                debug ? const Size(760, 560) : Size(kPanelWidth, _panelHeight),
+            center: debug,
+            fromTicker: anchor.fromTicker,
+            tray: anchor.tray,
+          );
+        } catch (e) {
+          // 显示器切换时定位可能失败,仍允许显示面板并处理新请求。
+          debugPrint('弹层定位失败: $e');
+        }
+      }
+    } finally {
+      _layoutInFlight = null;
+    }
   }
 
   @override
@@ -252,6 +242,11 @@ class _ShellState extends State<Shell>
 
   @override
   void dispose() {
+    _anchor = null;
+    ++_showSeq;
+    WinTicker.onClick = null;
+    WinTicker.onMoved = null;
+    WinTicker.onResized = null;
     trayManager.removeListener(this);
     windowManager.removeListener(this);
     WidgetsBinding.instance.removeObserver(this);
@@ -318,65 +313,50 @@ class _ShellState extends State<Shell>
 
   // fromTicker=true:点击悬浮窗唤起 → 以悬浮窗为锚点定位;否则(托盘图标唤起)贴托盘。
   Future<void> _showPopover({bool fromTicker = false}) async {
+    final seq = ++_showSeq;
+    _anchor = null;
     _updateTicker(); // 顺带回拉原生实际宽,把可能被拖拽改过的宽度同步到配置/设置页滑块
     WinTicker.setPopoverOpen(true); // 面板弹出时把浮窗降到面板之下(仍压住其他程序)
-    // 兜底:用最近一次上报的内容高度重新应用一次窗口高。
-    // MeasureSize 只在尺寸**变化**时回调,所以万一某次 setSize 落错了(或被乱序覆盖),
-    // 内容稳定之后就再没有人来纠正 —— 用户会永久看到一个矮窗口且无法自愈。
-    // 这里每次显示都重算一遍,把「不可恢复」降级成「打开一次就好」。
-    // 走 _onContentHeight 本身,自然领到新序号,与在途的上报正确排序。
-    if (_lastContentH > 0) await _onContentHeight(_lastContentH);
-    if (fromTicker) {
-      await WinTicker.positionNearTicker(); // 以悬浮窗为锚点
-    } else {
-      await _positionNearTray(); // 以托盘图标为锚点
-    }
+    final tray = fromTicker ? null : await _trayAnchor();
+    if (seq != _showSeq) return;
+    _anchor = (fromTicker: fromTicker, tray: tray);
+    await _layoutPopover();
+    if (seq != _showSeq) return;
     await windowManager.show();
+    if (seq != _showSeq) return;
     await windowManager.focus();
+    if (seq != _showSeq) return;
     _source.setForeground(true); // 喂给 Go poller 的调度信号(提高回源频率)
     _popoverVisible = true;
     _controller?.setVisible(true); // 喂给 UI 侧:恢复 2s 快照 + 允许图表查询
   }
 
-  /// 把弹层贴到托盘图标正上方、水平居中(图标落在弹层下沿中点);
-  /// 拿不到图标位置则回退到右下角。
-  Future<void> _positionNearTray() async {
+  // tray_manager 按当前 Flutter 视图的 DPI 除过一次,在同一时刻取比例还原成物理像素。
+  Future<Offset?> _trayAnchor() async {
     try {
+      final scale = View.of(context).devicePixelRatio;
       final icon = await trayManager.getBounds();
-      if (icon == null) {
-        await windowManager.setAlignment(Alignment.bottomRight);
-        return;
+      if (icon != null && icon.isFinite && !icon.isEmpty) {
+        return icon.topCenter * scale;
       }
-      final size = await windowManager.getSize();
-      var x = icon.center.dx - size.width / 2;
-      var y = icon.top - size.height - 6; // 托盘上方留一点缝
-      var top = 6.0;
-      try {
-        final d = await screenRetriever.getPrimaryDisplay();
-        final maxX = d.size.width - size.width - 6;
-        x = x.clamp(6.0, maxX > 6 ? maxX : 6.0).toDouble();
-        top = (d.visiblePosition?.dy ?? 0) + 6; // 工作区顶(窗口变高时避免被顶出屏)
-      } catch (_) {}
-      if (y < top) y = top;
-      await windowManager.setPosition(Offset(x, y));
-    } catch (_) {
-      await windowManager.setAlignment(Alignment.bottomRight);
-    }
+    } catch (_) {}
+    return null; // 图标不可用时由原生贴工作区右下角
   }
 
   Future<void> _hidePopover() async {
+    ++_showSeq;
+    _anchor = null;
     _source.setForeground(false);
-    // 面板看不见了:快照降频到 10s,图表只读缓存、不再发起几秒的聚合。
-    // 注意**不是停表** —— 托盘 tooltip / 跑马灯都挂在快照通知上,停了就不再更新。
+    // 隐藏后图表只读缓存,托盘和跑马灯仍需快照更新。
     _popoverVisible = false;
     _controller?.setVisible(false);
-    await windowManager.hide();
     WinTicker.setPopoverOpen(false); // 面板收起 → 浮窗恢复置顶
+    await windowManager.hide();
   }
 
   @override
   void onWindowBlur() {
-    if (_debugOpen) return; // 调试面板是独立视图,失焦不收起
+    if (_view == _View.debug) return; // 调试面板是独立视图,失焦不收起
     _hidePopover(); // 点击弹层外即收起
   }
 
@@ -432,27 +412,14 @@ class _ShellState extends State<Shell>
 
   // 打开调试面板:放大窗口居中、标记独立视图(失焦不收起)。
   Future<void> _openDebug() async {
-    setState(() {
-      _debugOpen = true;
-      _view = _View.debug;
-    });
-    WinTicker.setPopoverOpen(true);
-    await windowManager.setSize(const Size(760, 560));
-    await windowManager.setAlignment(Alignment.center);
-    await windowManager.show();
-    await windowManager.focus();
-    _source.setForeground(true);
+    setState(() => _view = _View.debug);
+    await _layoutPopover();
   }
 
-  // 关闭调试面板:恢复弹层尺寸并贴回托盘附近,回到设置页。
-  Future<void> _closeDebug() async {
-    setState(() {
-      _debugOpen = false;
-      _view = _View.settings;
-    });
-    _lastPanelH = 0; // 回列表后重新按内容量高
-    await windowManager.setSize(const Size(kPanelWidth, 600));
-    await _positionNearTray();
+  // 关闭调试面板:恢复设置页尺寸,贴回这次打开的位置。
+  void _closeDebug() {
+    _panelHeight = 600;
+    _gotoSettings();
   }
 
   void _updateTray() {
